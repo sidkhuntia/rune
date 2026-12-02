@@ -21,6 +21,10 @@ type Request struct {
 	Hint        string   // free-form steer from the user ("shorter", "mention auth")
 	Avoid       []string // subjects already shown, so regeneration gives something new
 	Temperature float64  // 0 means use the client default
+
+	// Previous and Problems ask the model to fix a draft that broke the rules.
+	Previous string
+	Problems []string
 }
 
 const maxPromptDiff = 100_000
@@ -78,6 +82,14 @@ func UserPrompt(r Request) string {
 			fmt.Fprintf(&b, "- %s\n", s)
 		}
 		b.WriteString("\n")
+	}
+
+	if r.Previous != "" && len(r.Problems) > 0 {
+		fmt.Fprintf(&b, "Your previous attempt:\n%s\n\nIt breaks these rules:\n", r.Previous)
+		for _, p := range r.Problems {
+			fmt.Fprintf(&b, "- %s\n", p)
+		}
+		b.WriteString("Write a corrected message that follows every rule.\n\n")
 	}
 
 	diff := r.Diff

@@ -1,4 +1,4 @@
-module github.com/siddhartha/rune
+module github.com/sidkhuntia/rune
 
 go 1.24.3
 

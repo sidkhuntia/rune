@@ -11,12 +11,12 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/siddhartha/rune/internal/commit"
-	"github.com/siddhartha/rune/internal/config"
-	"github.com/siddhartha/rune/internal/git"
-	"github.com/siddhartha/rune/internal/llm"
-	"github.com/siddhartha/rune/internal/models"
-	"github.com/siddhartha/rune/internal/ui"
+	"github.com/sidkhuntia/rune/internal/commit"
+	"github.com/sidkhuntia/rune/internal/config"
+	"github.com/sidkhuntia/rune/internal/git"
+	"github.com/sidkhuntia/rune/internal/llm"
+	"github.com/sidkhuntia/rune/internal/models"
+	"github.com/sidkhuntia/rune/internal/ui"
 )
 
 const (
@@ -549,12 +549,10 @@ func printAllModels() {
 	fmt.Printf("  rune --model <short-name>   # Use short name\n")
 	fmt.Printf("  rune --model <full-id>      # Use full model ID\n")
 	fmt.Printf("  rune --set-default-model <model>  # Set as default\n")
-	fmt.Printf("\n%sExamples:%s\n", "\033[1m", "\033[0m")
-	fmt.Printf("  rune --model d         # DeepSeek (1 char!)\n")
-	fmt.Printf("  rune --model g         # Gemini 2.0\n")
-	fmt.Printf("  rune --model q         # Qwen\n")
-	fmt.Printf("  rune --model deep      # DeepSeek (full name)\n")
-	fmt.Printf("  rune --set-default-model m    # Set Mistral as default\n")
+	fmt.Printf("\n%sAny other model:%s\n", "\033[1m", "\033[0m")
+	fmt.Printf("  OpenRouter:         rune --model anthropic/claude-sonnet-4   (any vendor/model slug)\n")
+	fmt.Printf("  OpenAI-compatible:  rune --model gpt-4o-mini                 (any name your endpoint serves)\n")
+	fmt.Printf("                      set up with rune --setup (option 3), or OPENAI_API_KEY and OPENAI_BASE_URL\n")
 	fmt.Printf("\n* = Default model for provider\n")
 }
 
@@ -570,7 +568,7 @@ func handleSetDefaultModel(modelInput string) error {
 		return nil
 	}
 
-	model, err := models.FindModel(modelInput)
+	model, err := cfg.ResolveModel(modelInput)
 	if err != nil {
 		return fmt.Errorf("model not found: %w", err)
 	}

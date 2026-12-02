@@ -6,7 +6,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/siddhartha/rune/internal/llm"
+	"github.com/sidkhuntia/rune/internal/llm"
 )
 
 func TestParseAction(t *testing.T) {
@@ -116,5 +116,37 @@ func TestResolveStyle(t *testing.T) {
 	}
 	if _, err := resolveStyle("fancy", nil); err == nil {
 		t.Error("expected error for unknown style")
+	}
+}
+
+type scripted struct {
+	replies []string
+	reqs    []llm.Request
+}
+
+func (s *scripted) GenerateCommitMessage(_ context.Context, r llm.Request) (string, error) {
+	s.reqs = append(s.reqs, r)
+	i := len(s.reqs) - 1
+	if i >= len(s.replies) {
+		i = len(s.replies) - 1
+	}
+	return s.replies[i], nil
+}
+
+func TestGenerateOneRepairsRuleBreaks(t *testing.T) {
+	c := &scripted{replies: []string{"feat: added retry logic", "feat: add retry logic"}}
+	m, err := generateOne(context.Background(), c, llm.Request{Style: llm.StyleConventional})
+	if err != nil || m.Subject != "feat: add retry logic" {
+		t.Fatalf("got %+v, %v", m, err)
+	}
+	if len(c.reqs) != 2 || len(c.reqs[1].Problems) == 0 || c.reqs[1].Previous == "" {
+		t.Fatalf("repair request not sent: %+v", c.reqs)
+	}
+}
+
+func TestGenerateOneSkipsRepairWhenClean(t *testing.T) {
+	c := &scripted{replies: []string{"fix(db): close rows on error"}}
+	if _, err := generateOne(context.Background(), c, llm.Request{Style: llm.StyleConventional}); err != nil || len(c.reqs) != 1 {
+		t.Fatalf("err %v, calls %d", err, len(c.reqs))
 	}
 }

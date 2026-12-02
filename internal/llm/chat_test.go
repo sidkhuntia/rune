@@ -120,3 +120,69 @@ func TestNewOpenRouterClient(t *testing.T) {
 		t.Errorf("Expected custom model 'qwen/qwen-3-32b', got: %s", client.model)
 	}
 }
+
+func TestChatEndpoint(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://api.openai.com/v1":          "https://api.openai.com/v1/chat/completions",
+		"http://localhost:11434/v1/":         "http://localhost:11434/v1/chat/completions",
+		"https://x.test/v1/chat/completions": "https://x.test/v1/chat/completions",
+		" https://api.groq.com/openai/v1 ":   "https://api.groq.com/openai/v1/chat/completions",
+	} {
+		if got := ChatEndpoint(in); got != want {
+			t.Errorf("ChatEndpoint(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestOpenAIClientNeedsNoKeyForLocal(t *testing.T) {
+	var auth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth = r.Header.Get("Authorization")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"feat: add x"},"finish_reason":"stop"}]}`))
+	}))
+	defer srv.Close()
+	c, err := NewOpenAIClient(srv.URL+"/v1", "", "llama3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.baseURL = srv.URL
+	if got, err := c.GenerateCommitMessage(context.Background(), Request{Diff: "d"}); err != nil || got != "feat: add x" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	if auth != "" {
+		t.Errorf("sent Authorization %q without a key", auth)
+	}
+}
+
+func TestOpenAIClientAdaptsToNewerModels(t *testing.T) {
+	var calls atomic.Int32
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		buf := make([]byte, 4096)
+		n, _ := r.Body.Read(buf)
+		body := string(buf[:n])
+		switch {
+		case strings.Contains(body, `"max_tokens"`):
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"Unsupported parameter: 'max_tokens'. Use 'max_completion_tokens' instead."}}`))
+		case strings.Contains(body, `"temperature"`):
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"Unsupported value: 'temperature' does not support 0.3 with this model."}}`))
+		default:
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"fix: ok"},"finish_reason":"stop"}]}`))
+		}
+	})
+	got, err := c.GenerateCommitMessage(context.Background(), Request{Diff: "d"})
+	if err != nil || got != "fix: ok" || calls.Load() != 3 {
+		t.Fatalf("got %q, %v after %d calls", got, err, calls.Load())
+	}
+}
+
+func TestNewOpenAIClientValidates(t *testing.T) {
+	if _, err := NewOpenAIClient("", "k", "m"); err == nil {
+		t.Error("empty base accepted")
+	}
+	if _, err := NewOpenAIClient("http://x", "k", ""); err == nil {
+		t.Error("empty model accepted")
+	}
+}

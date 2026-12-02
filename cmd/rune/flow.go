@@ -7,8 +7,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/siddhartha/rune/internal/commit"
-	"github.com/siddhartha/rune/internal/llm"
+	"github.com/sidkhuntia/rune/internal/commit"
+	"github.com/sidkhuntia/rune/internal/llm"
 )
 
 // maxCandidates bounds parallel API calls per round.
@@ -43,12 +43,7 @@ func generateCandidates(ctx context.Context, client llm.LLMClient, base llm.Requ
 			if n > 1 {
 				req.Temperature = candidateTemperatures[i]
 			}
-			raw, err := client.GenerateCommitMessage(ctx, req)
-			if err != nil {
-				results[i].err = err
-				return
-			}
-			results[i].msg, results[i].err = commit.FormatCommitMessage(raw)
+			results[i].msg, results[i].err = generateOne(ctx, client, req)
 		}(i)
 	}
 	wg.Wait()
@@ -80,6 +75,29 @@ func generateCandidates(ctx context.Context, client llm.LLMClient, base llm.Requ
 		return nil, failures, failures[0]
 	}
 	return all, failures, nil
+}
+
+// generateOne asks for a message and, if it breaks the commit guidelines
+// (too long, wrong type, past tense), asks once more with the problems listed.
+// Whatever comes back last is cut to length if it is still too long.
+func generateOne(ctx context.Context, client llm.LLMClient, req llm.Request) (*commit.Message, error) {
+	raw, err := client.GenerateCommitMessage(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	draft, derr := commit.DraftMessage(raw)
+	if derr == nil {
+		if issues := commit.Lint(draft, req.Style); len(issues) > 0 {
+			fix := req
+			fix.Previous, fix.Problems = draft.Format(), issues
+			if raw2, err := client.GenerateCommitMessage(ctx, fix); err == nil {
+				if d2, e2 := commit.DraftMessage(raw2); e2 == nil && len(commit.Lint(d2, req.Style)) < len(issues) {
+					raw = raw2
+				}
+			}
+		}
+	}
+	return commit.FormatCommitMessage(raw)
 }
 
 // actionKind is what the user chose at the prompt.

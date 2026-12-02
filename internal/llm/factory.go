@@ -3,7 +3,7 @@ package llm
 import (
 	"fmt"
 
-	"github.com/siddhartha/rune/internal/config"
+	"github.com/sidkhuntia/rune/internal/config"
 )
 
 // NewLLMClient creates a new LLM client based on the configuration
@@ -15,6 +15,10 @@ func NewLLMClient(cfg *config.Config) (LLMClient, error) {
 	// Set the environment variable for the session
 	if err := cfg.SetEnvVar(); err != nil {
 		return nil, fmt.Errorf("failed to set environment variable: %w", err)
+	}
+	if cfg.Provider == config.ProviderOpenAI {
+		key, _ := cfg.GetAPIKey() // optional for local servers
+		return NewOpenAIClient(cfg.ResolvedBaseURL(), key, cfg.Model)
 	}
 
 	switch cfg.Provider {
@@ -34,6 +38,8 @@ func GetProviderDisplayName(provider string) string {
 		return "Google Gemini"
 	case config.ProviderOpenRouter:
 		return "OpenRouter"
+	case config.ProviderOpenAI:
+		return "OpenAI-compatible API"
 	default:
 		return "Unknown"
 	}

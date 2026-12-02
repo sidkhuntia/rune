@@ -64,6 +64,17 @@ func (m *Message) String() string {
 
 // FormatCommitMessage formats a raw commit message according to GitHub conventions
 func FormatCommitMessage(rawMessage string) (*Message, error) {
+	return formatMessage(rawMessage, true)
+}
+
+// DraftMessage cleans a raw model reply like FormatCommitMessage but leaves an
+// over-long subject intact, so Lint can see it and the model can be asked to
+// shorten it rather than having it cut with an ellipsis.
+func DraftMessage(rawMessage string) (*Message, error) {
+	return formatMessage(rawMessage, false)
+}
+
+func formatMessage(rawMessage string, truncate bool) (*Message, error) {
 	if rawMessage == "" {
 		return nil, fmt.Errorf("empty commit message")
 	}
@@ -82,7 +93,7 @@ func FormatCommitMessage(rawMessage string) (*Message, error) {
 	}
 
 	// Format the subject line
-	subject = formatSubject(&subject)
+	subject = formatSubject(&subject, truncate)
 
 	var body string
 	if len(lines) > 1 {
@@ -114,7 +125,7 @@ func FormatCommitMessage(rawMessage string) (*Message, error) {
 }
 
 // formatSubject formats the subject line according to conventions
-func formatSubject(subject *string) string {
+func formatSubject(subject *string, truncate bool) string {
 	// Trim whitespace
 	*subject = strings.TrimSpace(*subject)
 
@@ -131,7 +142,7 @@ func formatSubject(subject *string) string {
 	}
 
 	// Truncate if too long (by rune, so multi-byte characters are never split)
-	if r := []rune(*subject); len(r) > MaxSubjectLength {
+	if r := []rune(*subject); truncate && len(r) > MaxSubjectLength {
 		*subject = string(r[:MaxSubjectLength-3]) + "..."
 	}
 
@@ -152,7 +163,7 @@ func formatBody(body string) string {
 		if strings.TrimSpace(paragraph) == "" {
 			continue
 		}
-		formattedParagraphs = append(formattedParagraphs, wrapText(paragraph, MaxBodyLineLength))
+		formattedParagraphs = append(formattedParagraphs, wrapParagraph(paragraph, MaxBodyLineLength))
 	}
 
 	return strings.Join(formattedParagraphs, "\n\n")
@@ -282,4 +293,43 @@ func ParseMessage(formatted string) (*Message, error) {
 	}
 
 	return msg, nil
+}
+
+var bulletLine = regexp.MustCompile(`^(\s*)([-*•]|\d+[.)])\s+`)
+
+// wrapParagraph wraps prose into one flowing paragraph, but keeps a list as a
+// list: each bullet stays its own line, wrapped with a hanging indent.
+func wrapParagraph(p string, width int) string {
+	lines := strings.Split(p, "\n")
+	isList := false
+	for _, l := range lines {
+		if bulletLine.MatchString(l) {
+			isList = true
+			break
+		}
+	}
+	if !isList {
+		return wrapText(p, width)
+	}
+
+	var out []string
+	for _, l := range lines {
+		if m := bulletLine.FindStringSubmatch(l); m != nil {
+			marker := m[2]
+			if marker == "*" || marker == "•" {
+				marker = "-"
+			}
+			text := strings.TrimSpace(l[len(m[0]):])
+			wrapped := wrapText(text, width-2-len(marker))
+			ls := strings.Split(wrapped, "\n")
+			out = append(out, marker+" "+ls[0])
+			for _, cont := range ls[1:] {
+				out = append(out, strings.Repeat(" ", len(marker)+1)+cont)
+			}
+		} else if t := strings.TrimSpace(l); t != "" {
+			// A wrapped continuation of the previous bullet.
+			out = append(out, "  "+t)
+		}
+	}
+	return strings.Join(out, "\n")
 }

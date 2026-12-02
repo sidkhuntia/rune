@@ -4,19 +4,21 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 
-	"github.com/siddhartha/rune/internal/models"
+	"github.com/sidkhuntia/rune/internal/models"
 	"github.com/zalando/go-keyring"
 )
 
 // Config represents the application configuration
 type Config struct {
-	Provider       string `json:"provider"` // "novita" or "gemini"
+	Provider       string `json:"provider"` // "gemini", "openrouter" or "openai"
 	Model          string `json:"model"`
+	BaseURL        string `json:"base_url,omitempty"`        // OpenAI-format API base, for provider "openai"
 	StagedOnly     bool   `json:"staged_only"`               // true for staged only, false for all changes
 	AutoStageAll   bool   `json:"auto_stage_all"`            // if true, automatically stage all changes when staged_only=false
 	TimeoutSeconds int    `json:"timeout_seconds,omitempty"` // configurable timeout, defaults to 60
@@ -26,6 +28,11 @@ type Config struct {
 const (
 	ProviderGemini     = "gemini"
 	ProviderOpenRouter = "openrouter"
+	// ProviderOpenAI is any OpenAI-format API: OpenAI itself, Ollama,
+	// LM Studio, Groq, Together, a company gateway, and so on.
+	ProviderOpenAI = "openai"
+
+	DefaultOpenAIBaseURL = "https://api.openai.com/v1"
 
 	// File permissions
 	configDirPerm  = 0755
@@ -36,6 +43,7 @@ const (
 var DefaultModels = map[string]string{
 	ProviderGemini:     "gemini-2.0-flash-exp",
 	ProviderOpenRouter: "nvidia/nemotron-3-ultra-550b-a55b:free",
+	ProviderOpenAI:     "gpt-4o-mini",
 }
 
 // getConfigPath returns the path to the configuration file
@@ -108,7 +116,8 @@ func InteractiveSetup() (*Config, error) {
 	fmt.Println("Choose your AI provider:")
 	fmt.Println("1. Google Gemini")
 	fmt.Println("2. OpenRouter (Multiple models) - https://openrouter.ai/")
-	fmt.Print("\nEnter your choice (1 or 2): ")
+	fmt.Println("3. OpenAI-compatible API (OpenAI, Ollama, LM Studio, Groq, any custom endpoint)")
+	fmt.Print("\nEnter your choice (1, 2 or 3): ")
 
 	choice, err := reader.ReadString('\n')
 	if err != nil {
@@ -120,6 +129,7 @@ func InteractiveSetup() (*Config, error) {
 	var model string
 	var apiKeyPrompt string
 	var setupURL string
+	var baseURL string
 
 	switch choice {
 	case "1":
@@ -132,20 +142,30 @@ func InteractiveSetup() (*Config, error) {
 		model = setupOpenRouterModel(reader)
 		apiKeyPrompt = "Please enter your OpenRouter API key"
 		setupURL = "Get your API key at: https://openrouter.ai/keys"
+	case "3":
+		provider = ProviderOpenAI
+		baseURL, model = setupOpenAICompatible(reader)
+		apiKeyPrompt = "API key (press Enter to skip for a local server)"
+		setupURL = "Examples: https://api.openai.com/v1 · http://localhost:11434/v1 (Ollama) · https://api.groq.com/openai/v1"
 	default:
 		return nil, fmt.Errorf("invalid choice: %s", choice)
 	}
 
-	fmt.Printf("\n%s\n", setupURL)
-	fmt.Printf("%s: ", apiKeyPrompt)
-
-	apiKey, err := reader.ReadString('\n')
+	apiKey := ""
+	if provider == ProviderOpenAI && IsLocalURL(baseURL) {
+		fmt.Printf("\nLocal server detected (%s): no API key needed unless yours asks for one.\n", baseURL)
+		fmt.Printf("%s: ", apiKeyPrompt)
+	} else {
+		fmt.Printf("\n%s\n", setupURL)
+		fmt.Printf("%s: ", apiKeyPrompt)
+	}
+	apiKey, err = reader.ReadString('\n')
 	if err != nil {
 		return nil, fmt.Errorf("failed to read API key: %w", err)
 	}
 	apiKey = strings.TrimSpace(apiKey)
 
-	if apiKey == "" {
+	if apiKey == "" && !(provider == ProviderOpenAI && IsLocalURL(baseURL)) {
 		return nil, fmt.Errorf("API key cannot be empty")
 	}
 
@@ -178,13 +198,16 @@ func InteractiveSetup() (*Config, error) {
 	config := &Config{
 		Provider:     provider,
 		Model:        model,
+		BaseURL:      baseURL,
 		StagedOnly:   stagedOnly,
 		AutoStageAll: autoStageAll,
 	}
 
 	// Store API key securely
-	if err := config.SetAPIKey(apiKey); err != nil {
-		return nil, fmt.Errorf("failed to store API key securely: %w", err)
+	if apiKey != "" {
+		if err := config.SetAPIKey(apiKey); err != nil {
+			return nil, fmt.Errorf("failed to store API key securely: %w", err)
+		}
 	}
 
 	if err := config.Save(); err != nil {
@@ -203,9 +226,7 @@ func IsConfigured() bool {
 		return false
 	}
 
-	// Check if API key exists in secure storage
-	_, err = config.GetAPIKey()
-	return err == nil
+	return config.HasAPIKey()
 }
 
 // GetEnvVarName returns the appropriate environment variable name for the provider
@@ -215,26 +236,63 @@ func (c *Config) GetEnvVarName() string {
 		return "GEMINI_API_KEY"
 	case ProviderOpenRouter:
 		return "OPENROUTER_API_KEY"
+	case ProviderOpenAI:
+		return "OPENAI_API_KEY"
 	default:
 		return ""
 	}
+}
+
+// IsLocalURL reports whether a base URL points at this machine, where an API
+// key is normally not required.
+func IsLocalURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return false
+	}
+	h := strings.ToLower(u.Hostname())
+	return h == "localhost" || h == "127.0.0.1" || h == "::1" || h == "0.0.0.0" || strings.HasSuffix(h, ".localhost")
+}
+
+// ResolvedBaseURL is the API base for the openai provider: the saved value,
+// then OPENAI_BASE_URL, then OpenAI's own.
+func (c *Config) ResolvedBaseURL() string {
+	if strings.TrimSpace(c.BaseURL) != "" {
+		return strings.TrimSpace(c.BaseURL)
+	}
+	if v := strings.TrimSpace(os.Getenv("OPENAI_BASE_URL")); v != "" {
+		return v
+	}
+	return DefaultOpenAIBaseURL
+}
+
+// KeyOptional reports whether the provider can run without an API key.
+func (c *Config) KeyOptional() bool {
+	return c.Provider == ProviderOpenAI && IsLocalURL(c.ResolvedBaseURL())
 }
 
 // FromEnv builds an in-memory config from provider API key environment
 // variables, so rune works in CI and scripts without running setup.
 // It returns nil when no supported variable is set.
 func FromEnv() *Config {
-	for _, provider := range []string{ProviderOpenRouter, ProviderGemini} {
+	for _, provider := range []string{ProviderOpenRouter, ProviderOpenAI, ProviderGemini} {
 		c := &Config{Provider: provider, Model: DefaultModels[provider], StagedOnly: true}
 		if os.Getenv(c.GetEnvVarName()) != "" {
 			return c
 		}
+	}
+	// A local OpenAI-format server (Ollama, LM Studio) needs no key.
+	if base := os.Getenv("OPENAI_BASE_URL"); IsLocalURL(base) {
+		return &Config{Provider: ProviderOpenAI, Model: DefaultModels[ProviderOpenAI], StagedOnly: true}
 	}
 	return nil
 }
 
 // HasAPIKey reports whether an API key is available for the current provider.
 func (c *Config) HasAPIKey() bool {
+	if c.KeyOptional() {
+		return true
+	}
 	_, err := c.GetAPIKey()
 	return err == nil
 }
@@ -292,41 +350,61 @@ func (c *Config) SetEnvVar() error {
 
 	apiKey, err := c.GetAPIKey()
 	if err != nil {
+		if c.KeyOptional() {
+			return nil
+		}
 		return fmt.Errorf("failed to get API key: %w", err)
 	}
 
 	return os.Setenv(envVar, apiKey)
 }
 
+// customModel describes a model the registry does not know, which is the
+// normal case for OpenAI-format endpoints and OpenRouter's thousands of slugs.
+func customModel(provider, id string) *models.ModelInfo {
+	return &models.ModelInfo{ID: id, ShortName: id, Name: id, Provider: provider, Company: "custom"}
+}
+
 // ResolveModel resolves a model string to full model info and updates config if needed
 func (c *Config) ResolveModel(modelInput string) (*models.ModelInfo, error) {
+	modelInput = strings.TrimSpace(modelInput)
+
+	// An OpenAI-format endpoint serves whatever models it serves: use the name as given.
+	if c.Provider == ProviderOpenAI {
+		if modelInput == "" {
+			modelInput = c.Model
+		}
+		if modelInput == "" {
+			modelInput = DefaultModels[ProviderOpenAI]
+		}
+		return customModel(ProviderOpenAI, modelInput), nil
+	}
+
 	if modelInput == "" {
 		// Use configured model
 		if c.Model == "" {
-			// Get default for current provider
 			return models.GetDefaultModel(c.Provider)
 		}
-		return models.FindModel(c.Model)
+		if m, err := models.FindModel(c.Model); err == nil {
+			return m, nil
+		}
+		return customModel(c.Provider, c.Model), nil
 	}
 
-	// User specified a model
 	model, err := models.FindModel(modelInput)
 	if err != nil {
-		return nil, err
+		// Any OpenRouter slug (vendor/model) works even if it is not in the registry.
+		if c.Provider == ProviderOpenRouter && strings.Contains(modelInput, "/") {
+			return customModel(ProviderOpenRouter, modelInput), nil
+		}
+		return nil, fmt.Errorf("%w (run rune --list-models, or use a full vendor/model slug with OpenRouter)", err)
 	}
-
-	// Check if we need to switch providers
-	if model.Provider != c.Provider {
-		// We'll need API key for the new provider
-		return model, nil
-	}
-
 	return model, nil
 }
 
 // SetDefaultModel sets the default model in config
 func (c *Config) SetDefaultModel(modelInput string) error {
-	model, err := models.FindModel(modelInput)
+	model, err := c.ResolveModel(modelInput)
 	if err != nil {
 		return err
 	}
@@ -373,6 +451,8 @@ func (c *Config) promptForAPIKey(provider string) (string, error) {
 		setupURL = "Get your API key at: https://makersuite.google.com/app/apikey"
 	case ProviderOpenRouter:
 		setupURL = "Get your API key at: https://openrouter.ai/keys"
+	case ProviderOpenAI:
+		setupURL = "Enter the API key for your OpenAI-compatible endpoint"
 	default:
 		return "", fmt.Errorf("unknown provider: %s", provider)
 	}
@@ -433,4 +513,27 @@ func parseInt(s string) int {
 	}
 
 	return value
+}
+
+// setupOpenAICompatible asks for the endpoint and model of an OpenAI-format API.
+func setupOpenAICompatible(reader *bufio.Reader) (baseURL, model string) {
+	def := strings.TrimSpace(os.Getenv("OPENAI_BASE_URL"))
+	if def == "" {
+		def = DefaultOpenAIBaseURL
+	}
+	fmt.Printf("\nAPI base URL [%s]: ", def)
+	in, _ := reader.ReadString('\n')
+	baseURL = strings.TrimSpace(in)
+	if baseURL == "" {
+		baseURL = def
+	}
+
+	def = DefaultModels[ProviderOpenAI]
+	fmt.Printf("Model name [%s]: ", def)
+	in, _ = reader.ReadString('\n')
+	model = strings.TrimSpace(in)
+	if model == "" {
+		model = def
+	}
+	return baseURL, model
 }

@@ -10,8 +10,8 @@ import (
 	"runtime/debug"
 	"time"
 
-	"github.com/siddhartha/rune/internal/ui"
-	"github.com/siddhartha/rune/internal/update"
+	"github.com/sidkhuntia/rune/internal/ui"
+	"github.com/sidkhuntia/rune/internal/update"
 )
 
 // version is stamped at release time via -ldflags "-X main.version=...".
